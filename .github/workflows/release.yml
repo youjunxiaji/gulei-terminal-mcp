@@ -1,0 +1,317 @@
+name: Release
+
+on:
+    push:
+        tags:
+            - "v*"
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+jobs:
+    verify-tag:
+        name: Verify Version
+        runs-on: ubuntu-24.04
+        outputs:
+            version: ${{ steps.meta.outputs.version }}
+            tag: ${{ steps.meta.outputs.tag }}
+        steps:
+            - uses: actions/checkout@v7
+            - name: Verify Cargo.toml version matches tag
+              id: meta
+              shell: bash
+              run: |
+                  set -euo pipefail
+                  version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')"
+                  echo "version=${version}" >> "$GITHUB_OUTPUT"
+                  if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+                      if [[ "${GITHUB_REF_NAME}" != "v${version}" ]]; then
+                          echo "::error::Tag ${GITHUB_REF_NAME} 与 Cargo.toml 版本 v${version} 不一致"
+                          exit 1
+                      fi
+                      echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+                  else
+                      echo "tag=v${version}" >> "$GITHUB_OUTPUT"
+                  fi
+
+    build-linux:
+        name: Build Linux (${{ matrix.archive_target }})
+        needs: verify-tag
+        runs-on: ubuntu-24.04
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - target: x86_64-unknown-linux-gnu
+                      manylinux: "2_28"
+                      archive_target: x86_64-unknown-linux-gnu
+                    - target: aarch64-unknown-linux-gnu
+                      manylinux: "2_28"
+                      archive_target: aarch64-unknown-linux-gnu
+                    - target: x86_64-unknown-linux-musl
+                      manylinux: musllinux_1_2
+                      archive_target: x86_64-unknown-linux-musl
+                    - target: aarch64-unknown-linux-musl
+                      manylinux: musllinux_1_2
+                      archive_target: aarch64-unknown-linux-musl
+        steps:
+            - uses: actions/checkout@v7
+            - name: Build wheel
+              uses: PyO3/maturin-action@v1
+              with:
+                  target: ${{ matrix.target }}
+                  manylinux: ${{ matrix.manylinux }}
+                  args: --release --locked --out dist
+            - name: Package standalone archive from wheel
+              shell: bash
+              env:
+                  RELEASE_TAG: ${{ needs.verify-tag.outputs.tag }}
+                  ARCHIVE_TARGET: ${{ matrix.archive_target }}
+              run: |
+                  set -euo pipefail
+                  python3 - <<'PY'
+                  import glob
+                  import os
+                  import stat
+                  import tarfile
+                  import zipfile
+                  from pathlib import Path
+
+                  wheels = glob.glob("dist/*.whl")
+                  assert len(wheels) == 1, f"expected 1 wheel, got {wheels}"
+                  stage = Path("stage")
+                  stage.mkdir(exist_ok=True)
+                  bin_name = "gulei-terminal-mcp"
+                  with zipfile.ZipFile(wheels[0]) as zf:
+                      matches = [n for n in zf.namelist() if n.endswith(f".data/scripts/{bin_name}")]
+                      assert len(matches) == 1, f"binary not found in wheel: {zf.namelist()}"
+                      out_bin = stage / bin_name
+                      out_bin.write_bytes(zf.read(matches[0]))
+                      out_bin.chmod(stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH)
+
+                  release_dir = Path("release")
+                  release_dir.mkdir(exist_ok=True)
+                  tag = os.environ["RELEASE_TAG"]
+                  target = os.environ["ARCHIVE_TARGET"]
+                  archive_name = f"gulei-terminal-mcp-{tag}-{target}"
+                  archive_path = release_dir / f"{archive_name}.tar.gz"
+                  with tarfile.open(archive_path, "w:gz") as tf:
+                      tf.add(stage / bin_name, arcname=f"{archive_name}/{bin_name}")
+                      tf.add("LICENSE", arcname=f"{archive_name}/LICENSE")
+                      tf.add("README.md", arcname=f"{archive_name}/README.md")
+                  PY
+            - name: Upload wheel
+              uses: actions/upload-artifact@v7
+              with:
+                  name: wheels-linux-${{ matrix.archive_target }}
+                  path: dist/*.whl
+            - name: Upload release archive
+              uses: actions/upload-artifact@v7
+              with:
+                  name: release-asset-${{ matrix.archive_target }}
+                  path: release/*.tar.gz
+
+    build-macos:
+        name: Build macOS (${{ matrix.archive_target }})
+        needs: verify-tag
+        runs-on: macos-latest
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - target: aarch64-apple-darwin
+                      archive_target: aarch64-apple-darwin
+                    - target: x86_64-apple-darwin
+                      archive_target: x86_64-apple-darwin
+        steps:
+            - uses: actions/checkout@v7
+            - name: Build wheel
+              uses: PyO3/maturin-action@v1
+              with:
+                  target: ${{ matrix.target }}
+                  args: --release --locked --out dist
+            - name: Package standalone archive from wheel
+              shell: bash
+              env:
+                  RELEASE_TAG: ${{ needs.verify-tag.outputs.tag }}
+                  ARCHIVE_TARGET: ${{ matrix.archive_target }}
+              run: |
+                  set -euo pipefail
+                  python3 - <<'PY'
+                  import glob
+                  import os
+                  import stat
+                  import tarfile
+                  import zipfile
+                  from pathlib import Path
+
+                  wheels = glob.glob("dist/*.whl")
+                  assert len(wheels) == 1, f"expected 1 wheel, got {wheels}"
+                  stage = Path("stage")
+                  stage.mkdir(exist_ok=True)
+                  bin_name = "gulei-terminal-mcp"
+                  with zipfile.ZipFile(wheels[0]) as zf:
+                      matches = [n for n in zf.namelist() if n.endswith(f".data/scripts/{bin_name}")]
+                      assert len(matches) == 1, f"binary not found in wheel: {zf.namelist()}"
+                      out_bin = stage / bin_name
+                      out_bin.write_bytes(zf.read(matches[0]))
+                      out_bin.chmod(stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH)
+
+                  release_dir = Path("release")
+                  release_dir.mkdir(exist_ok=True)
+                  tag = os.environ["RELEASE_TAG"]
+                  target = os.environ["ARCHIVE_TARGET"]
+                  archive_name = f"gulei-terminal-mcp-{tag}-{target}"
+                  archive_path = release_dir / f"{archive_name}.tar.gz"
+                  with tarfile.open(archive_path, "w:gz") as tf:
+                      tf.add(stage / bin_name, arcname=f"{archive_name}/{bin_name}")
+                      tf.add("LICENSE", arcname=f"{archive_name}/LICENSE")
+                      tf.add("README.md", arcname=f"{archive_name}/README.md")
+                  PY
+            - name: Upload wheel
+              uses: actions/upload-artifact@v7
+              with:
+                  name: wheels-macos-${{ matrix.archive_target }}
+                  path: dist/*.whl
+            - name: Upload release archive
+              uses: actions/upload-artifact@v7
+              with:
+                  name: release-asset-${{ matrix.archive_target }}
+                  path: release/*.tar.gz
+
+    build-windows:
+        name: Build Windows (${{ matrix.archive_target }})
+        needs: verify-tag
+        runs-on: ${{ matrix.runner }}
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - runner: windows-latest
+                      target: x86_64-pc-windows-msvc
+                      archive_target: x86_64-pc-windows-msvc
+                    - runner: windows-11-arm
+                      target: aarch64-pc-windows-msvc
+                      archive_target: aarch64-pc-windows-msvc
+        steps:
+            - uses: actions/checkout@v7
+            - name: Build wheel
+              uses: PyO3/maturin-action@v1
+              with:
+                  target: ${{ matrix.target }}
+                  args: --release --locked --out dist
+            - name: Package standalone archive from wheel
+              shell: pwsh
+              env:
+                  RELEASE_TAG: ${{ needs.verify-tag.outputs.tag }}
+                  ARCHIVE_TARGET: ${{ matrix.archive_target }}
+              run: |
+                  python -c @"
+                  import glob
+                  import os
+                  import zipfile
+                  from pathlib import Path
+
+                  wheels = glob.glob("dist/*.whl")
+                  assert len(wheels) == 1, f"expected 1 wheel, got {wheels}"
+                  bin_name = "gulei-terminal-mcp.exe"
+                  with zipfile.ZipFile(wheels[0]) as zf:
+                      matches = [n for n in zf.namelist() if n.endswith(f".data/scripts/{bin_name}")]
+                      assert len(matches) == 1, f"binary not found in wheel: {zf.namelist()}"
+                      bin_bytes = zf.read(matches[0])
+
+                  release_dir = Path("release")
+                  release_dir.mkdir(exist_ok=True)
+                  tag = os.environ["RELEASE_TAG"]
+                  target = os.environ["ARCHIVE_TARGET"]
+                  archive_name = f"gulei-terminal-mcp-{tag}-{target}"
+                  archive_path = release_dir / f"{archive_name}.zip"
+                  with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as out:
+                      out.writestr(f"{archive_name}/{bin_name}", bin_bytes)
+                      out.write("LICENSE", arcname=f"{archive_name}/LICENSE")
+                      out.write("README.md", arcname=f"{archive_name}/README.md")
+                  "@
+            - name: Upload wheel
+              uses: actions/upload-artifact@v7
+              with:
+                  name: wheels-windows-${{ matrix.archive_target }}
+                  path: dist/*.whl
+            - name: Upload release archive
+              uses: actions/upload-artifact@v7
+              with:
+                  name: release-asset-${{ matrix.archive_target }}
+                  path: release/*.zip
+
+    build-sdist:
+        name: Build Source Distribution
+        needs: verify-tag
+        runs-on: ubuntu-24.04
+        steps:
+            - uses: actions/checkout@v7
+            - name: Build sdist
+              uses: PyO3/maturin-action@v1
+              with:
+                  command: sdist
+                  args: --out dist
+            - name: Upload sdist
+              uses: actions/upload-artifact@v7
+              with:
+                  name: wheels-sdist
+                  path: dist/*.tar.gz
+
+    release-github:
+        name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        needs: [verify-tag, build-linux, build-macos, build-windows]
+        runs-on: ubuntu-24.04
+        permissions:
+            contents: write
+        steps:
+            - name: Download release archives
+              uses: actions/download-artifact@v8
+              with:
+                  pattern: release-asset-*
+                  merge-multiple: true
+                  path: release
+            - name: Generate SHA256SUMS
+              shell: bash
+              run: |
+                  set -euo pipefail
+                  cd release
+                  sha256sum * > SHA256SUMS.txt
+                  cat SHA256SUMS.txt
+            - name: Create or update GitHub Release
+              shell: bash
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  TAG: ${{ github.ref_name }}
+              run: |
+                  set -euo pipefail
+                  if gh release view "${TAG}" >/dev/null 2>&1; then
+                      gh release upload "${TAG}" release/* --clobber
+                  else
+                      gh release create "${TAG}" release/* --title "${TAG}" --generate-notes
+                  fi
+
+    publish-pypi:
+        name: Publish to PyPI
+        if: startsWith(github.ref, 'refs/tags/v')
+        needs: [verify-tag, build-linux, build-macos, build-windows, build-sdist]
+        runs-on: ubuntu-24.04
+        environment:
+            name: pypi
+            url: https://pypi.org/p/gulei-terminal-mcp
+        permissions:
+            id-token: write
+        steps:
+            - name: Download wheels and sdist
+              uses: actions/download-artifact@v8
+              with:
+                  pattern: wheels-*
+                  merge-multiple: true
+                  path: dist
+            - name: Publish distributions to PyPI
+              uses: pypa/gh-action-pypi-publish@release/v1
+              with:
+                  packages-dir: dist/
