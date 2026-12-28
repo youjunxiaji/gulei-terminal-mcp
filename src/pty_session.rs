@@ -3868,24 +3868,31 @@ for raw_line in sys.stdin:
 
     #[test]
     fn test_resolve_command_program_handles_relative_slash_paths() {
-        let cwd = PathBuf::from("/tmp/work/job");
+        #[cfg(windows)]
+        let (cwd, abs_prog) = (
+            PathBuf::from(r"C:\work\job"),
+            r"C:\Windows\System32\cmd.exe",
+        );
+        #[cfg(not(windows))]
+        let (cwd, abs_prog) = (PathBuf::from("/tmp/work/job"), "/bin/sh");
+
         assert_eq!(resolve_command_program("sh", &cwd), "sh");
-        assert_eq!(resolve_command_program("/bin/sh", &cwd), "/bin/sh");
+        assert_eq!(resolve_command_program(abs_prog, &cwd), abs_prog);
         assert_eq!(
             resolve_command_program("./show", &cwd),
-            "/tmp/work/job/./show"
+            cwd.join("./show").to_string_lossy()
         );
         assert_eq!(
             resolve_command_program("bin/show", &cwd),
-            "/tmp/work/job/bin/show"
+            cwd.join("bin/show").to_string_lossy()
         );
         assert_eq!(
             resolve_command_program("../other/show", &cwd),
-            "/tmp/work/job/../other/show"
+            cwd.join("../other/show").to_string_lossy()
         );
         assert_eq!(
             resolve_command_program("./show/", &cwd),
-            "/tmp/work/job/./show/"
+            cwd.join("./show/").to_string_lossy()
         );
     }
 
