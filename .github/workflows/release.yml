@@ -24,6 +24,11 @@ jobs:
               run: |
                   set -euo pipefail
                   version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')"
+                  npm_version="$(python3 -c 'import json; print(json.load(open("npm/package.json", encoding="utf-8"))["version"])')"
+                  if [[ "${npm_version}" != "${version}" ]]; then
+                      echo "::error::npm/package.json 版本 ${npm_version} 与 Cargo.toml 版本 ${version} 不一致"
+                      exit 1
+                  fi
                   echo "version=${version}" >> "$GITHUB_OUTPUT"
                   if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
                       if [[ "${GITHUB_REF_NAME}" != "v${version}" ]]; then
@@ -315,3 +320,28 @@ jobs:
               uses: pypa/gh-action-pypi-publish@release/v1
               with:
                   packages-dir: dist/
+
+    publish-npm:
+        name: Publish to npm
+        if: startsWith(github.ref, 'refs/tags/v')
+        needs: [verify-tag, release-github]
+        runs-on: ubuntu-24.04
+        environment:
+            name: npm
+            url: https://www.npmjs.com/package/gulei-terminal-mcp
+        permissions:
+            contents: read
+            id-token: write
+        steps:
+            - uses: actions/checkout@v7
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: "24"
+                  registry-url: "https://registry.npmjs.org"
+            - name: Copy license and readme into npm package
+              run: |
+                  cp LICENSE README.md npm/
+                  node --check npm/bin/gulei-terminal-mcp.mjs
+            - name: Publish to npm via OIDC Trusted Publishing
+              working-directory: npm
+              run: npm publish --access public

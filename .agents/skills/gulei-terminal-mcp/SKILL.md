@@ -17,7 +17,8 @@ description: gulei-terminal-mcp 项目代码地图、架构不变量、故障速
 - [LICENSE](../../../LICENSE)：MIT 开源协议。
 - [Cargo.toml](../../../Cargo.toml) / [Cargo.lock](../../../Cargo.lock)：Rust Crate 元数据、依赖与 Release 优化配置（`lto = "thin"`、`strip = "symbols"`）。
 - [pyproject.toml](../../../pyproject.toml)：`maturin`（`bindings = "bin"`）PyPI 二进制 Wheel 打包描述，不含 Python 源码。
-- [.github/workflows/ci.yml](../../../.github/workflows/ci.yml) / [.github/workflows/release.yml](../../../.github/workflows/release.yml)：三端 CI 校验与 `v*` Tag 自动构建发版（GitHub Release + PyPI Trusted Publishing）。
+- [npm/package.json](../../../npm/package.json) / [npm/bin/gulei-terminal-mcp.mjs](../../../npm/bin/gulei-terminal-mcp.mjs)：零依赖 `npx` 启动器，首次按平台从 GitHub Release 下载并校验 SHA256 后缓存拉起原生 Rust 二进制。
+- [.github/workflows/ci.yml](../../../.github/workflows/ci.yml) / [.github/workflows/release.yml](../../../.github/workflows/release.yml)：三端 CI 校验与 `v*` Tag 自动构建发版（GitHub Release + PyPI & npm OIDC Trusted Publishing）。
 - `.agents/skills/gulei-terminal-mcp/SKILL.md`：本代码地图 Skill。
 - [src/main.rs](../../../src/main.rs)：CLI 参数解析（`clap`）、Tokio 多线程运行时启动、`SIGINT`/`SIGTERM` 信号监听、stdio MCP 服务运行与退出前会话清理。
 - [src/lib.rs](../../../src/lib.rs)：库模块导出（`cleaner`、`pty_session`、`server`、`transfer`）。

@@ -3,6 +3,7 @@
 [![CI](https://github.com/youjunxiaji/gulei-terminal-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/youjunxiaji/gulei-terminal-mcp/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/youjunxiaji/gulei-terminal-mcp)](https://github.com/youjunxiaji/gulei-terminal-mcp/releases)
 [![PyPI](https://img.shields.io/pypi/v/gulei-terminal-mcp)](https://pypi.org/project/gulei-terminal-mcp/)
+[![npm](https://img.shields.io/npm/v/gulei-terminal-mcp)](https://www.npmjs.com/package/gulei-terminal-mcp)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 基于 Rust、`rmcp`、`portable-pty` 与 `tokio` 实现的轻量级事件驱动持久终端与受控文件传输 MCP 服务。
@@ -48,7 +49,24 @@
 
 也可以用 `uv tool install gulei-terminal-mcp` 安装为全局命令，随后在 MCP 配置中将 `"command"` 设为 `"gulei-terminal-mcp"`、`"args"` 设为 `[]`。
 
-### 方式二：下载 GitHub Releases 预编译二进制
+### 方式二：通过 `npx` 一键运行（Node.js ≥ 18）
+
+首次运行自动从 GitHub Releases 下载对应平台的原生 Rust 二进制并校验 `SHA256SUMS.txt`，缓存到本地后直接拉起：
+
+```json
+{
+    "mcpServers": {
+        "gulei-terminal": {
+            "command": "npx",
+            "args": ["-y", "gulei-terminal-mcp"]
+        }
+    }
+}
+```
+
+> 如需自定义下载镜像或缓存目录，可通过环境变量 `GULEI_TERMINAL_DOWNLOAD_BASE_URL` 与 `GULEI_TERMINAL_CACHE_DIR` 覆盖。
+
+### 方式三：下载 GitHub Releases 预编译二进制
 
 前往 [Releases](https://github.com/youjunxiaji/gulei-terminal-mcp/releases) 下载对应平台压缩包（提供 macOS ARM64/Intel、Linux x64/ARM64 glibc 与 musl、Windows x64/ARM64 及 `SHA256SUMS.txt`），解压后将可执行文件放入 `PATH` 或在 MCP 配置中填写绝对路径：
 
@@ -65,7 +83,7 @@
 
 > macOS 首次运行从浏览器下载的未公证二进制时，如遇 Gatekeeper 提示，可执行 `xattr -dr com.apple.quarantine /path/to/gulei-terminal-mcp`。
 
-### 方式三：使用 Cargo 从源码安装
+### 方式四：使用 Cargo 从源码安装
 
 ```bash
 cargo install --git https://github.com/youjunxiaji/gulei-terminal-mcp --locked
@@ -86,8 +104,8 @@ cargo build --release --locked
 
 ## 发版流程
 
-1. 同步更新 `Cargo.toml` 中的 `version` 并提交到 `main`。
-2. 推送匹配的语义化标签（如 `v0.1.0`），GitHub Actions 会自动构建全平台二进制归档与 PyPI Wheel，生成 `SHA256SUMS.txt`，创建 GitHub Release 并通过 PyPI Trusted Publishing 发布。
+1. 同步更新 `Cargo.toml` 与 `npm/package.json` 中的 `version` 并提交到 `main`。
+2. 推送匹配的语义化标签（如 `v0.1.0`），GitHub Actions 会自动构建全平台二进制归档与 PyPI Wheel，生成 `SHA256SUMS.txt`，创建 GitHub Release，并通过 OIDC Trusted Publishing 发布至 PyPI 与 npm。
 
 ## 许可证
 

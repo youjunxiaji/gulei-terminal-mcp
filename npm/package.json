@@ -1,0 +1,36 @@
+{
+    "name": "gulei-terminal-mcp",
+    "version": "0.1.0",
+    "description": "轻量级事件驱动持久终端与文件传输 MCP 服务（Rust 原生二进制启动器）",
+    "license": "MIT",
+    "author": "youjunxiaji <youjunxiaji@gmail.com>",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/youjunxiaji/gulei-terminal-mcp.git"
+    },
+    "homepage": "https://github.com/youjunxiaji/gulei-terminal-mcp#readme",
+    "bugs": {
+        "url": "https://github.com/youjunxiaji/gulei-terminal-mcp/issues"
+    },
+    "keywords": [
+        "mcp",
+        "model-context-protocol",
+        "terminal",
+        "pty",
+        "ssh",
+        "cli",
+        "rust"
+    ],
+    "type": "module",
+    "bin": {
+        "gulei-terminal-mcp": "bin/gulei-terminal-mcp.mjs"
+    },
+    "files": [
+        "bin/",
+        "LICENSE",
+        "README.md"
+    ],
+    "engines": {
+        "node": ">=18"
+    }
+}

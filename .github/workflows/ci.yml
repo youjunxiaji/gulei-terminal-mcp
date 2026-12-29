@@ -16,15 +16,27 @@ concurrency:
 
 jobs:
     fmt:
-        name: Format
+        name: Format & Launcher Check
         runs-on: ubuntu-latest
         steps:
             - uses: actions/checkout@v7
             - uses: dtolnay/rust-toolchain@stable
               with:
                   components: rustfmt
-            - name: Check formatting
+            - name: Check Rust formatting
               run: cargo fmt --check
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: "24"
+            - name: Check npm launcher syntax and version sync
+              run: |
+                  node --check npm/bin/gulei-terminal-mcp.mjs
+                  python3 -c '
+                  import json, tomllib
+                  cargo_ver = tomllib.load(open("Cargo.toml", "rb"))["package"]["version"]
+                  npm_ver = json.load(open("npm/package.json", encoding="utf-8"))["version"]
+                  assert cargo_ver == npm_ver, f"Cargo.toml ({cargo_ver}) != npm/package.json ({npm_ver})"
+                  '
 
     check-and-test:
         name: Check & Test (${{ matrix.os }})
