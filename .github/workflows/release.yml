@@ -118,29 +118,25 @@ jobs:
                   path: release/*.tar.gz
 
     build-macos:
-        name: Build macOS (${{ matrix.archive_target }})
+        name: Build macOS (aarch64 + x86_64)
         needs: verify-tag
         runs-on: macos-latest
-        strategy:
-            fail-fast: false
-            matrix:
-                include:
-                    - target: aarch64-apple-darwin
-                      archive_target: aarch64-apple-darwin
-                    - target: x86_64-apple-darwin
-                      archive_target: x86_64-apple-darwin
         steps:
             - uses: actions/checkout@v7
-            - name: Build wheel
+            - name: Build wheel (aarch64-apple-darwin)
               uses: PyO3/maturin-action@v1
               with:
-                  target: ${{ matrix.target }}
-                  args: --release --locked --out dist
-            - name: Package standalone archive from wheel
+                  target: aarch64-apple-darwin
+                  args: --release --locked --out dist-arm64
+            - name: Build wheel (x86_64-apple-darwin)
+              uses: PyO3/maturin-action@v1
+              with:
+                  target: x86_64-apple-darwin
+                  args: --release --locked --out dist-x64
+            - name: Package standalone archives from wheels
               shell: bash
               env:
                   RELEASE_TAG: ${{ needs.verify-tag.outputs.tag }}
-                  ARCHIVE_TARGET: ${{ matrix.archive_target }}
               run: |
                   set -euo pipefail
                   python3 - <<'PY'
@@ -151,38 +147,47 @@ jobs:
                   import zipfile
                   from pathlib import Path
 
-                  wheels = glob.glob("dist/*.whl")
-                  assert len(wheels) == 1, f"expected 1 wheel, got {wheels}"
-                  stage = Path("stage")
-                  stage.mkdir(exist_ok=True)
+                  tag = os.environ["RELEASE_TAG"]
                   bin_name = "gulei-terminal-mcp"
-                  with zipfile.ZipFile(wheels[0]) as zf:
-                      matches = [n for n in zf.namelist() if n.endswith(f".data/scripts/{bin_name}")]
-                      assert len(matches) == 1, f"binary not found in wheel: {zf.namelist()}"
-                      out_bin = stage / bin_name
-                      out_bin.write_bytes(zf.read(matches[0]))
-                      out_bin.chmod(stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH)
-
                   release_dir = Path("release")
                   release_dir.mkdir(exist_ok=True)
-                  tag = os.environ["RELEASE_TAG"]
-                  target = os.environ["ARCHIVE_TARGET"]
-                  archive_name = f"gulei-terminal-mcp-{tag}-{target}"
-                  archive_path = release_dir / f"{archive_name}.tar.gz"
-                  with tarfile.open(archive_path, "w:gz") as tf:
-                      tf.add(stage / bin_name, arcname=f"{archive_name}/{bin_name}")
-                      tf.add("LICENSE", arcname=f"{archive_name}/LICENSE")
-                      tf.add("README.md", arcname=f"{archive_name}/README.md")
+                  wheels_dir = Path("dist")
+                  wheels_dir.mkdir(exist_ok=True)
+
+                  for src_dir, target in [
+                      ("dist-arm64", "aarch64-apple-darwin"),
+                      ("dist-x64", "x86_64-apple-darwin"),
+                  ]:
+                      wheels = glob.glob(f"{src_dir}/*.whl")
+                      assert len(wheels) == 1, f"expected 1 wheel in {src_dir}, got {wheels}"
+                      whl_path = Path(wheels[0])
+                      (wheels_dir / whl_path.name).write_bytes(whl_path.read_bytes())
+
+                      stage = Path(f"stage-{target}")
+                      stage.mkdir(exist_ok=True)
+                      with zipfile.ZipFile(whl_path) as zf:
+                          matches = [n for n in zf.namelist() if n.endswith(f".data/scripts/{bin_name}")]
+                          assert len(matches) == 1, f"binary not found in wheel: {zf.namelist()}"
+                          out_bin = stage / bin_name
+                          out_bin.write_bytes(zf.read(matches[0]))
+                          out_bin.chmod(stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH)
+
+                      archive_name = f"gulei-terminal-mcp-{tag}-{target}"
+                      archive_path = release_dir / f"{archive_name}.tar.gz"
+                      with tarfile.open(archive_path, "w:gz") as tf:
+                          tf.add(stage / bin_name, arcname=f"{archive_name}/{bin_name}")
+                          tf.add("LICENSE", arcname=f"{archive_name}/LICENSE")
+                          tf.add("README.md", arcname=f"{archive_name}/README.md")
                   PY
-            - name: Upload wheel
+            - name: Upload wheels
               uses: actions/upload-artifact@v7
               with:
-                  name: wheels-macos-${{ matrix.archive_target }}
+                  name: wheels-macos
                   path: dist/*.whl
-            - name: Upload release archive
+            - name: Upload release archives
               uses: actions/upload-artifact@v7
               with:
-                  name: release-asset-${{ matrix.archive_target }}
+                  name: release-asset-macos
                   path: release/*.tar.gz
 
     build-windows:
@@ -290,13 +295,14 @@ jobs:
               shell: bash
               env:
                   GH_TOKEN: ${{ github.token }}
+                  GH_REPO: ${{ github.repository }}
                   TAG: ${{ github.ref_name }}
               run: |
                   set -euo pipefail
-                  if gh release view "${TAG}" >/dev/null 2>&1; then
-                      gh release upload "${TAG}" release/* --clobber
+                  if gh release view "${TAG}" --repo "${GH_REPO}" >/dev/null 2>&1; then
+                      gh release upload "${TAG}" release/* --repo "${GH_REPO}" --clobber
                   else
-                      gh release create "${TAG}" release/* --title "${TAG}" --generate-notes
+                      gh release create "${TAG}" release/* --repo "${GH_REPO}" --title "${TAG}" --generate-notes
                   fi
 
     publish-pypi:
@@ -320,6 +326,7 @@ jobs:
               uses: pypa/gh-action-pypi-publish@release/v1
               with:
                   packages-dir: dist/
+                  skip-existing: true
 
     publish-npm:
         name: Publish to npm
@@ -337,11 +344,10 @@ jobs:
             - uses: actions/setup-node@v7
               with:
                   node-version: "24"
-                  registry-url: "https://registry.npmjs.org"
             - name: Copy license and readme into npm package
               run: |
                   cp LICENSE README.md npm/
                   node --check npm/bin/gulei-terminal-mcp.mjs
             - name: Publish to npm via OIDC Trusted Publishing
               working-directory: npm
-              run: npm publish --access public
+              run: npm publish --access public --provenance
