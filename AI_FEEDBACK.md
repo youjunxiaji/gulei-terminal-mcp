@@ -46,6 +46,12 @@
 
 ## 审计与修复记录
 
+### Windows 本地 ConPTY 启动等待光标位置
+
+- **复现与根因**：本地 PowerShell 会话显示就绪，但首条命令超时。关闭 ANSI 清洗后可见首包仅含 ESC[6n。portable-pty 0.9 启用光标继承，ConPTY 在等待位置报告，清洗后的输出却为空。
+- **修复**：Windows 读取线程在 UTF-8 解码前仅检查流起始的四字节查询，回复 ESC[1;1R。握手字节不计入就绪判断。非匹配前缀、短读结束和写入失败时保留原始输入，后续控制序列仍交给原有清洗逻辑。
+- **验证**：在 Windows 本机用 v0.1.0 手动回复后，PowerShell 提示符出现，hostname 返回退出码 0。增加首次查询、后续查询、部分前缀、非匹配和写失败回归测试。未连接远程主机。
+
 ### 2026-12-27 · Rust 1:1 零回归迁移、三轮 Codex 独立黑盒审计与 Windows SSH 实机回归
 
 - **使用场景**：将 `gulei-terminal-mcp` 由 Python 1:1 迁移至 Rust（`rmcp` + `portable-pty` + `tokio`），保持全部 7 个 MCP 工具名、入参/出参 Schema、错误透传与核心不变量不变；期间完成两轮内部对抗审计、三轮 Codex 独立黑盒压测与远程 Windows 11 主机（PowerShell 5.1 + OpenSSH）实机 SSH 回归。

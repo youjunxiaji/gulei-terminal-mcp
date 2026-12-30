@@ -866,6 +866,30 @@ type CleanHookFn = Arc<
 >;
 
 type PtyWriterSlot = Arc<AsyncMutex<Option<Box<dyn Write + Send>>>>;
+
+// portable-pty 0.9 使用 PSEUDOCONSOLE_INHERIT_CURSOR。仅消费启动时的首次查询，
+// 避免把应用后续输出误当成握手。逐字节检查最多 4 字节，失配或 EOF 时原样回放。
+#[cfg(any(windows, test))]
+fn conpty_startup_prefix(
+    reader: &mut impl Read,
+    reply: impl FnOnce(&[u8]) -> std::io::Result<()>,
+) -> Vec<u8> {
+    let mut prefix = Vec::with_capacity(4);
+    for &expected in b"\x1b[6n" {
+        let mut byte = [0];
+        if reader.read_exact(&mut byte).is_err() {
+            return prefix;
+        }
+        prefix.push(byte[0]);
+        if byte[0] != expected {
+            return prefix;
+        }
+    }
+    if reply(b"\x1b[1;1R").is_ok() {
+        prefix.clear();
+    }
+    prefix
+}
 type PtyChildSlot = Arc<Mutex<Option<Box<dyn Child + Send + Sync>>>>;
 type PtyMasterSlot = Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>;
 
@@ -1053,10 +1077,22 @@ impl PtySession {
         let state_arc = Arc::clone(&self.state);
         let notify_arc = Arc::clone(&self.data_notify);
         let thread_name = format!("pty-reader-{}", self.session_id);
+        #[cfg(windows)]
+        let startup_writer = Arc::clone(&self.writer);
 
         if let Err(err) = std::thread::Builder::new()
             .name(thread_name)
             .spawn(move || {
+                #[cfg(windows)]
+                let mut reader = {
+                    let prefix = conpty_startup_prefix(&mut reader, |response| {
+                        let mut guard = startup_writer.blocking_lock();
+                        let out = guard.as_mut().ok_or(std::io::ErrorKind::BrokenPipe)?;
+                        out.write_all(response)?;
+                        out.flush()
+                    });
+                    std::io::Cursor::new(prefix).chain(reader)
+                };
                 let mut decoder = IncrementalUtf8Decoder::new();
                 let mut buf = [0u8; READ_CHUNK_BYTES];
                 loop {
@@ -2414,6 +2450,30 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+
+    #[test]
+    fn conpty_answers_only_the_initial_cursor_query() {
+        let mut input = &b"\x1b[6nPS> \x1b[6n"[..];
+        let mut output = Vec::new();
+        let prefix = conpty_startup_prefix(&mut input, |bytes| output.write_all(bytes));
+        assert!(prefix.is_empty());
+        assert_eq!(output, b"\x1b[1;1R");
+        assert_eq!(input, b"PS> \x1b[6n");
+    }
+
+    #[test]
+    fn conpty_preserves_other_prefixes_and_failed_replies() {
+        for original in [b"PS> ".as_slice(), b"\x1b[", b"\x1b[?25h", b"\x1b[6"] {
+            let mut input = original;
+            let mut prefix = conpty_startup_prefix(&mut input, |_| panic!("unexpected reply"));
+            prefix.extend_from_slice(input);
+            assert_eq!(prefix, original);
+        }
+        let mut input = &b"\x1b[6n"[..];
+        let error = std::io::ErrorKind::BrokenPipe;
+        let prefix = conpty_startup_prefix(&mut input, |_| Err(error.into()));
+        assert_eq!(prefix, b"\x1b[6n");
+    }
 
     #[test]
     fn test_split_windows_command_line_preserves_backslashes_and_quotes() {
