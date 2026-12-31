@@ -1,6 +1,6 @@
 {
     "name": "gulei-terminal-mcp",
-    "version": "0.1.0",
+    "version": "0.1.1",
     "description": "轻量级事件驱动持久终端与文件传输 MCP 服务（Rust 原生二进制启动器）",
     "license": "MIT",
     "author": "youjunxiaji <youjunxiaji@gmail.com>",
