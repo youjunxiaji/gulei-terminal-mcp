@@ -512,7 +512,7 @@ pub fn clean_terminal_output(
     }
 
     if strip_ansi {
-        result.retain(|ch| !is_stripped_control_char(ch) && !(fold_cr && ch == '\r'));
+        result.retain(|ch| !(is_stripped_control_char(ch) || (fold_cr && ch == '\r')));
     }
 
     result

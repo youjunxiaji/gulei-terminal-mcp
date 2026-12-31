@@ -40,17 +40,19 @@
 - **多行 ANSI 进度条重绘导致输出急剧膨胀**（2026-12-09，内网 Linux 主机执行 `docker compose pull` 实测反馈）：
     - **现象与复现**：在交互式 SSH 会话中执行 `docker compose pull` 拉取 5 个镜像期间，Docker Compose 通过 ANSI 光标上移（`CUU`）与清行（`EL`）高频原地重绘多行进度条；`session_interact` 读回输出时累计产生超过 1.8 MB 重复进度帧与大量纯空白行，迅速撑爆 `max_chars=32000` 并触发截断，有效状态仅占末尾十几行。
     - **涉及模块与建议**：[src/cleaner.rs](src/cleaner.rs) 目前仅折叠同行 `\r` 覆写，对光标上移后的多行重绘仍顺序追加；后续可评估引入 `vt100` 等轻量虚拟屏缓冲，或增加连续空行压缩与多行进度块去重策略，降低 `docker compose` / BuildKit / 包管理器等长任务的输出噪声。
-- **待更多实战覆盖的场景**：原生 Windows 本机直接运行 `gulei-terminal-mcp.exe` 实机验收、`sudo` 交互式输密、以及 `file_push` / `file_pull` 大目录与 `use_rsync=true` 在多台远程主机上的实测反馈，欢迎后续 AI 在用到这些场景时补充观察。
+- **待更多实战覆盖的场景**：`sudo` 交互式输密、以及 `file_push` / `file_pull` 大目录与 `use_rsync=true` 在多台远程主机上的实测反馈，欢迎后续 AI 在用到这些场景时补充观察。
 
 ---
 
 ## 审计与修复记录
 
-### Windows 本地 ConPTY 启动等待光标位置
+### 2026-12-30 · Windows 本地 ConPTY 启动等待光标位置（PR #1）
 
-- **复现与根因**：本地 PowerShell 会话显示就绪，但首条命令超时。关闭 ANSI 清洗后可见首包仅含 ESC[6n。portable-pty 0.9 启用光标继承，ConPTY 在等待位置报告，清洗后的输出却为空。
-- **修复**：Windows 读取线程在 UTF-8 解码前仅检查流起始的四字节查询，回复 ESC[1;1R。握手字节不计入就绪判断。非匹配前缀、短读结束和写入失败时保留原始输入，后续控制序列仍交给原有清洗逻辑。
-- **验证**：在 Windows 本机用 v0.1.0 手动回复后，PowerShell 提示符出现，hostname 返回退出码 0。增加首次查询、后续查询、部分前缀、非匹配和写失败回归测试。未连接远程主机。
+- **使用场景**：Windows 11 本机直接运行 `gulei-terminal-mcp.exe` 拉起本地 PowerShell（5.1 / 7.x）与 `cmd.exe` 会话。
+- **复现与根因**：`portable-pty 0.9` 创建 ConPTY 时硬编码启用了 `PSEUDOCONSOLE_INHERIT_CURSOR`，ConPTY 启动后首包严格先发送 4 字节光标位置查询 `ESC[6n]` 并等待宿主回复 `ESC[row;colR]`；旧逻辑把该 4 字节计入缓冲，导致 `session_open` 误判 `ready = true` 而清洗后 `initial_output` 为空，随后的 `session_run` 持续阻塞直至超时。
+- **修复**：在 [src/pty_session.rs](src/pty_session.rs) 的 Windows 读取线程进入 UTF-8 解码循环前，通过 `conpty_startup_prefix()` 仅检查流开头的完整 4 字节 `ESC[6n]` 并沿用现有写锁回复 `ESC[1;1R]`，不把握手字节写入 `SessionState`；失配、短读 EOF 或写失败时通过 `Cursor::new(prefix).chain(reader)` 原样回放，后续控制序列与 Unix 路径均不受影响；同步简化 [src/cleaner.rs](src/cleaner.rs) 的一处布尔表达式以消除 Rust 1.95 `clippy::nonminimal_bool` 警告。
+- **平台踩坑备忘**：Windows 11 真机抓包确认 ConPTY 在 `PSEUDOCONSOLE_INHERIT_CURSOR` 下先发出 `ESC[6n]`，收到 `ESC[1;1R]` 后才会继续发送 `ESC[?9001h`、`ESC[?1004h` 等初始化序列与 Shell 提示符；同时 `tests/server_e2e.rs` 原有真 PTY 端到端测试仅覆盖 `#[cfg(unix)]`，因此需保留 `#[cfg(windows)]` 真实 ConPTY 端到端测试，防止 Windows CI 仅靠 mock 单测漏检此类问题。
+- **验证结果**：在 Windows 11 实机（`windows-gulei`）完成修复前复现（首包确为 `\x1b[6n]`、`session_run hostname` 5 秒超时）与修复后回归（PowerShell 5.1 / 7.6.11、`cmd.exe`、多行中文空行、非零退出码、快退与静默进程均正常）；补齐 [tests/server_e2e.rs](tests/server_e2e.rs) 的 `#[cfg(windows)]` 真实 ConPTY 端到端测试；macOS 与 Windows 11（Rust 1.95.0）双端全量 `fmt` / `check` / `clippy -D warnings` / `test --locked` 全部零警告通过。
 
 ### 2026-12-27 · Rust 1:1 零回归迁移、三轮 Codex 独立黑盒审计与 Windows SSH 实机回归
 

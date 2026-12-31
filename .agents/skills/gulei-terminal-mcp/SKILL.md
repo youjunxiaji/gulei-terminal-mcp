@@ -42,7 +42,7 @@ description: gulei-terminal-mcp 项目代码地图、架构不变量、故障速
 - **`src/pty_session.rs`**（持久会话引擎）
     - 核心枚举与结构：`ShellKind`（`Posix` / `Powershell`，`Default` 按宿主平台推导）、`ControlChar`（`C`/`D`/`Z`/`L`）、`SessionError`、`OpenSessionOptions`、`RunOptions`、`InteractOptions`、`RunResult`、`InteractResult`、`SessionInfo`。
     - 执行计划与提取：`build_run_plan()`（唯一入口）、`wrap_posix_command()`、`wrap_powershell_command()`、`posix_decode_eval_command()`、`extract_body_between_markers()`。
-    - 路径、环境与退出码：`split_command_args()`（Unix 走 `shell-words`，Windows 走 CRT `split_windows_command_line()`）、`validate_env_map()`、`resolve_session_cwd()`、`resolve_command_program()`、`pty_exit_status_to_i64()`（兼容 Windows 无符号 32 位 NTSTATUS 与 Unix 负信号码）。
+    - 路径、环境与退出码：`split_command_args()`（Unix 走 `shell-words`，Windows 走 CRT `split_windows_command_line()`）、`validate_env_map()`、`resolve_session_cwd()`、`resolve_command_program()`、`conpty_startup_prefix()`（Windows ConPTY 启动 `ESC[6n]` 握手）、`pty_exit_status_to_i64()`（兼容 Windows 无符号 32 位 NTSTATUS 与 Unix 负信号码）。
     - 状态与快照：`SessionState`（维护 `buffer`、`base_offset`、`read_cursor`、`read_cursor_row`、`unread_truncated`、`cursor_row`、`cursor_esc_tail`、`event_seq`）、`BufferSnapshot`、`snapshot_from()`、`advance_read_cursor_to()`、`append_text()`、`IncrementalUtf8Decoder`。
     - 单会话 `PtySession`：`start()`（全局 `PTY_SPAWN_LOCK` 串行保护 `openpty`+`spawn`、独立后台读线程 + `Notify` 唤醒）、`wait_ready()`、`run()`（含 `ensure_powershell_initialized()`、分片 ACK 握手、尾部重叠窗口探测与未就绪拦截）、`interact()`、`write_all()`、`wait_for_settle()`、`close()`（先优雅退出，超时则强清进程组并回收子进程，最后在带 500ms 超时的 `spawn_blocking` 中释放 PTY 句柄）。
     - 会话池 `SessionManager`：`open_session()`、`get()`、`list_sessions()`、`close_session()`、`close_all()`（并发隔离关闭全部会话）。
@@ -83,6 +83,7 @@ description: gulei-terminal-mcp 项目代码地图、架构不变量、故障速
     - `PtySession::start()` 必须通过全局 `PTY_SPAWN_LOCK` 串行化 `openpty` 与 `spawn_command`（规避 macOS 并发 `openpty` 内核竞态），且先经 `resolve_session_cwd()` 校验存在并规范化目录、`resolve_command_program()` 直接拼接 `effective_cwd.join(path)` 交由 OS 内核解析符号链接/`..`/尾斜杠，避免 `portable-pty` 静默回退 `$HOME` 或破坏相对可执行路径。
     - `PtySession::close()` 仅对空闲且已就绪的会话做优雅退出（POSIX `Ctrl-D` + 0.4s、PowerShell `exit\r` + 1.0s）；超时或未就绪会话必须先发信号清理进程组（含检查 `process_group_exists()` 强清忽略 `SIGTERM` 的同组后代）并回收子进程，再在带超时保护的 `spawn_blocking` 中丢弃 `master`/`writer`（避免 `portable-pty` 的 `UnixMasterWriter::drop` 注入 `\n\x04` 或阻塞 Tokio 工作线程）。
     - 禁用 PSReadLine 历史写入与预测必须延迟到首次 `session_run` 执行（不放在 `session_open`），避免误向 SSH 密码提示或 host key 确认发送命令。
+    - Windows 读取线程必须在解码入缓冲前通过 `conpty_startup_prefix()` 仅消费流开头完整 4 字节 `ESC[6n]` 并回复 `ESC[1;1R]`（应对 `portable-pty 0.9` 的 `PSEUDOCONSOLE_INHERIT_CURSOR`），不得将握手字节计入就绪态，失配/短读/写失败须原样回放，且不影响后续输出与 Unix 路径。
 8. **跨平台文件传输语义**：
     - `SystemCommandRunner::run()` 必须固定注入 `RSYNC_OLD_ARGS=1` 统一 macOS `openrsync` 与新版 GNU rsync 的远端路径引号语义，并在 Unix 下以独立进程组启动，超时强杀整个进程组。
     - `expand_tilde()` 必须剥离重复前导斜杠防止 `~//...` 逃逸主目录。
@@ -95,6 +96,7 @@ description: gulei-terminal-mcp 项目代码地图、架构不变量、故障速
 |---|---|
 | MCP 客户端报错缺失详情或 Schema 不匹配 | `src/server.rs` 的工具定义、入参/出参结构体与 `Result<Json<T>, String>` 映射 |
 | 进程收到 `SIGTERM` 退出卡死或残留子进程 | `src/main.rs` 的信号监听与 `shutdown_timeout`，以及 `src/pty_session.rs` 的 `close()` / `process_group_exists()` |
+| Windows 本地 ConPTY 启动输出为空或首条 `session_run` 超时 | `src/pty_session.rs` 的 `conpty_startup_prefix()` 与 Windows 读取线程启动握手 |
 | ConPTY 吞空行、多算空行、进度条未折叠或残余控制符 | `src/cleaner.rs` 的 `scan_terminal_stream()`、`advance_text_cursor()`、`fold_line_cr()` |
 | `session_run` 粘行超时、错切回显、混入提示符或退出码错误 | `src/pty_session.rs` 的 `build_run_plan()`、`run()`、`extract_body_between_markers()`、`pty_exit_status_to_i64()` |
 | 多行/超长脚本卡死、丢字节或 `zsh` `zle` 干扰 | `src/pty_session.rs` 的 `build_run_plan()`、`posix_decode_eval_command()`、分片 ACK 循环 |

@@ -1101,3 +1101,190 @@ async fn test_stdio_binary_sigterm_exits_promptly_and_cleans_sessions() {
         "服务端收到 SIGTERM 退出后仍残留会话子进程 PID {child_pid}"
     );
 }
+
+#[cfg(windows)]
+#[tokio::test]
+async fn test_mcp_server_windows_conpty_powershell_and_cmd_end_to_end() {
+    let (client, server_handle) = connect_memory_client(TerminalServer::new()).await;
+
+    // 1. 验证 Windows 默认 PowerShell 在 ConPTY 下自动完成初始光标握手并正常执行结构化命令。
+    let open_ps = client
+        .call_tool(
+            CallToolRequestParams::new("session_open").with_arguments(object!({
+                "name": "win-conpty-ps-e2e",
+                "shell": "powershell",
+                "ready_timeout": 15.0,
+                "settle_ms": 300
+            })),
+        )
+        .await
+        .expect("Windows PowerShell session_open 调用失败");
+    assert_eq!(open_ps.is_error, Some(false));
+    let ps_sc = open_ps
+        .structured_content
+        .as_ref()
+        .expect("PowerShell session_open 缺少 structured_content");
+    assert_eq!(ps_sc["alive"], json!(true));
+    assert_eq!(ps_sc["ready"], json!(true));
+    let ps_initial = ps_sc["initial_output"]
+        .as_str()
+        .expect("initial_output 应为字符串");
+    assert!(
+        !ps_initial.trim().is_empty(),
+        "ConPTY 启动握手后 PowerShell 初始输出不应为空"
+    );
+    let ps_sid = ps_sc["session_id"]
+        .as_str()
+        .expect("session_id 应为字符串")
+        .to_owned();
+
+    let run_ok = client
+        .call_tool(
+            CallToolRequestParams::new("session_run").with_arguments(object!({
+                "session_id": ps_sid,
+                "command": "Write-Output 'CONPTY_E2E_OK'",
+                "timeout": 15.0
+            })),
+        )
+        .await
+        .expect("PowerShell session_run 调用失败");
+    assert_eq!(run_ok.is_error, Some(false));
+    let run_ok_sc = run_ok
+        .structured_content
+        .as_ref()
+        .expect("PowerShell session_run 缺少 structured_content");
+    assert_eq!(run_ok_sc["timed_out"], json!(false));
+    assert_eq!(run_ok_sc["exit_code"], json!(0));
+    assert_eq!(
+        run_ok_sc["output"].as_str().map(str::trim_end),
+        Some("CONPTY_E2E_OK")
+    );
+
+    let run_multiline = client
+        .call_tool(
+            CallToolRequestParams::new("session_run").with_arguments(object!({
+                "session_id": ps_sid,
+                "command": "Write-Output 'LINE_1'\nWrite-Output ''\nWrite-Output 'LINE_2'",
+                "timeout": 15.0
+            })),
+        )
+        .await
+        .expect("PowerShell 多行 session_run 调用失败");
+    assert_eq!(run_multiline.is_error, Some(false));
+    let run_multiline_sc = run_multiline
+        .structured_content
+        .as_ref()
+        .expect("PowerShell 多行 session_run 缺少 structured_content");
+    assert_eq!(run_multiline_sc["timed_out"], json!(false));
+    assert_eq!(run_multiline_sc["exit_code"], json!(0));
+    assert_eq!(
+        run_multiline_sc["output"].as_str().map(str::trim_end),
+        Some("LINE_1\n\nLINE_2")
+    );
+
+    let run_nonzero = client
+        .call_tool(
+            CallToolRequestParams::new("session_run").with_arguments(object!({
+                "session_id": ps_sid,
+                "command": "cmd /c exit 7",
+                "timeout": 15.0
+            })),
+        )
+        .await
+        .expect("PowerShell 非零退出码 session_run 调用失败");
+    assert_eq!(run_nonzero.is_error, Some(false));
+    let run_nonzero_sc = run_nonzero
+        .structured_content
+        .as_ref()
+        .expect("PowerShell 非零退出码 session_run 缺少 structured_content");
+    assert_eq!(run_nonzero_sc["timed_out"], json!(false));
+    assert_eq!(run_nonzero_sc["exit_code"], json!(7));
+
+    let close_ps = client
+        .call_tool(
+            CallToolRequestParams::new("session_close").with_arguments(object!({
+                "session_id": ps_sid
+            })),
+        )
+        .await
+        .expect("关闭 PowerShell 会话失败");
+    assert_eq!(close_ps.is_error, Some(false));
+    assert_eq!(
+        close_ps
+            .structured_content
+            .as_ref()
+            .and_then(|sc| sc.get("closed_count")),
+        Some(&json!(1))
+    );
+
+    // 2. 验证 cmd.exe 在 ConPTY 下同样不会卡在初始空输出，且可正常交互执行命令。
+    let open_cmd = client
+        .call_tool(
+            CallToolRequestParams::new("session_open").with_arguments(object!({
+                "command": "cmd.exe",
+                "name": "win-conpty-cmd-e2e",
+                "shell": "posix",
+                "ready_timeout": 15.0,
+                "settle_ms": 300
+            })),
+        )
+        .await
+        .expect("Windows cmd.exe session_open 调用失败");
+    assert_eq!(open_cmd.is_error, Some(false));
+    let cmd_sc = open_cmd
+        .structured_content
+        .as_ref()
+        .expect("cmd.exe session_open 缺少 structured_content");
+    assert_eq!(cmd_sc["alive"], json!(true));
+    assert_eq!(cmd_sc["ready"], json!(true));
+    let cmd_initial = cmd_sc["initial_output"]
+        .as_str()
+        .expect("cmd.exe initial_output 应为字符串");
+    assert!(
+        !cmd_initial.trim().is_empty(),
+        "ConPTY 启动握手后 cmd.exe 初始输出不应为空"
+    );
+    let cmd_sid = cmd_sc["session_id"]
+        .as_str()
+        .expect("cmd.exe session_id 应为字符串")
+        .to_owned();
+
+    let interact_cmd = client
+        .call_tool(
+            CallToolRequestParams::new("session_interact").with_arguments(object!({
+                "session_id": cmd_sid,
+                "input_text": "echo CMD_CONPTY_E2E_OK",
+                "append_newline": true,
+                "wait_for": "CMD_CONPTY_E2E_OK",
+                "timeout": 10.0
+            })),
+        )
+        .await
+        .expect("cmd.exe session_interact 调用失败");
+    assert_eq!(interact_cmd.is_error, Some(false));
+    let interact_cmd_sc = interact_cmd
+        .structured_content
+        .as_ref()
+        .expect("cmd.exe session_interact 缺少 structured_content");
+    assert_eq!(interact_cmd_sc["matched"], json!(true));
+    assert_eq!(interact_cmd_sc["timed_out"], json!(false));
+
+    let close_cmd = client
+        .call_tool(
+            CallToolRequestParams::new("session_close").with_arguments(object!({
+                "session_id": cmd_sid
+            })),
+        )
+        .await
+        .expect("关闭 cmd.exe 会话失败");
+    assert_eq!(close_cmd.is_error, Some(false));
+    assert_eq!(
+        close_cmd
+            .structured_content
+            .as_ref()
+            .and_then(|sc| sc.get("closed_count")),
+        Some(&json!(1))
+    );
+
+    shutdown_memory_pair(client, server_handle).await;
+}

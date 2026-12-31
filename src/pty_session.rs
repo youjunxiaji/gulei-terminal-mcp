@@ -866,30 +866,6 @@ type CleanHookFn = Arc<
 >;
 
 type PtyWriterSlot = Arc<AsyncMutex<Option<Box<dyn Write + Send>>>>;
-
-// portable-pty 0.9 使用 PSEUDOCONSOLE_INHERIT_CURSOR。仅消费启动时的首次查询，
-// 避免把应用后续输出误当成握手。逐字节检查最多 4 字节，失配或 EOF 时原样回放。
-#[cfg(any(windows, test))]
-fn conpty_startup_prefix(
-    reader: &mut impl Read,
-    reply: impl FnOnce(&[u8]) -> std::io::Result<()>,
-) -> Vec<u8> {
-    let mut prefix = Vec::with_capacity(4);
-    for &expected in b"\x1b[6n" {
-        let mut byte = [0];
-        if reader.read_exact(&mut byte).is_err() {
-            return prefix;
-        }
-        prefix.push(byte[0]);
-        if byte[0] != expected {
-            return prefix;
-        }
-    }
-    if reply(b"\x1b[1;1R").is_ok() {
-        prefix.clear();
-    }
-    prefix
-}
 type PtyChildSlot = Arc<Mutex<Option<Box<dyn Child + Send + Sync>>>>;
 type PtyMasterSlot = Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>;
 
@@ -2176,6 +2152,30 @@ fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
 #[cfg(not(windows))]
 fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
     path
+}
+
+/// 处理 Windows ConPTY 启动时因 `PSEUDOCONSOLE_INHERIT_CURSOR` 发出的首个光标位置查询（`ESC[6n]`）。
+/// 仅在流开头逐字节匹配最多 4 字节并回复 `ESC[1;1R]`，避免误把握手字节计入就绪态或干扰应用后续输出；失配、提前 EOF 或回复失败时原样回放已读字节。
+#[cfg(any(windows, test))]
+fn conpty_startup_prefix(
+    reader: &mut impl Read,
+    reply: impl FnOnce(&[u8]) -> std::io::Result<()>,
+) -> Vec<u8> {
+    let mut prefix = Vec::with_capacity(4);
+    for &expected in b"\x1b[6n" {
+        let mut byte = [0];
+        if reader.read_exact(&mut byte).is_err() {
+            return prefix;
+        }
+        prefix.push(byte[0]);
+        if byte[0] != expected {
+            return prefix;
+        }
+    }
+    if reply(b"\x1b[1;1R").is_ok() {
+        prefix.clear();
+    }
+    prefix
 }
 
 /// 按文件系统真实语义校验并解析会话工作目录为绝对路径，避免 `portable-pty` 回退 `$HOME`、二次拼接相对目录或词法折叠破坏符号链接语义。
