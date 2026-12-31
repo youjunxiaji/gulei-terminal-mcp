@@ -1387,11 +1387,17 @@ impl PtySession {
             }
         } else if !timeout_dur.is_zero() && !settle_dur.is_zero() {
             loop {
-                let (total_chars, is_eof, seen_seq) = {
+                let (raw, is_eof, seen_seq) = {
                     let state = lock_unpoison(&self.state);
-                    (state.total_chars(), state.eof, state.event_seq)
+                    (state.slice_from(0), state.eof, state.event_seq)
                 };
-                if total_chars > 0 || is_eof {
+                // 跳过纯不可见控制序列（如 ConPTY 握手后发出的模式切换与窗口标题 ANSI 序列），
+                // 避免在慢速启动或静默挂起会话中提前误判 ready=true 并返回空 initial_output。
+                if !raw.is_empty() && !self.clean_output(&raw, true, true, None).trim().is_empty() {
+                    ready = true;
+                    break;
+                }
+                if is_eof {
                     break;
                 }
                 let remaining = deadline.saturating_duration_since(Instant::now());
@@ -1400,13 +1406,8 @@ impl PtySession {
                 }
                 self.wait_for_new_data_since(seen_seq, remaining).await;
             }
-            let (total_chars, is_eof) = {
-                let state = lock_unpoison(&self.state);
-                (state.total_chars(), state.eof)
-            };
-            if total_chars > 0 && !is_eof {
+            if ready && !lock_unpoison(&self.state).eof {
                 self.wait_for_settle(deadline, settle_dur).await;
-                ready = true;
             }
         } else {
             let is_eof = lock_unpoison(&self.state).eof;
@@ -4674,5 +4675,65 @@ for raw_line in sys.stdin:
             second.truncated,
             "快照消费终点之后的未读数据在清洗期间被裁剪时，下次读取必须报告 truncated=true"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_wait_ready_ignores_ansi_only_startup_sequences_until_visible_output() {
+        let manager = SessionManager::new();
+
+        // 1. 先发送类似 ConPTY 初始化的纯 ANSI 模式与窗口标题序列，延迟超过 settle_ms 后再输出可见提示符；
+        //    wait_ready 不得被纯 ANSI 序列提前触发返回空 initial_output。
+        let (delayed_info, delayed_out, delayed_ready) = manager
+            .open_session(OpenSessionOptions {
+                command: Some(
+                    "/bin/sh -c 'printf \"\\033[?9001h\\033[?1004h\\033[m\\033]0;powershell.exe\\007\\033[?25h\"; sleep 0.35; printf \"PROMPT_READY> \"; sleep 5'"
+                        .to_owned(),
+                ),
+                ready_timeout: 3.0,
+                settle_ms: 100,
+                ..Default::default()
+            })
+            .await
+            .expect("打开延迟可见输出会话失败");
+        assert!(delayed_ready, "收到延迟可见提示符后应标记 ready=true");
+        assert!(
+            delayed_out.contains("PROMPT_READY>"),
+            "initial_output 应等待并包含延迟出现的可见提示符，实际：{delayed_out:?}"
+        );
+        manager
+            .close_session(&delayed_info.session_id)
+            .await
+            .expect("关闭延迟可见输出会话失败");
+
+        // 2. 仅输出纯 ANSI 初始化序列随后挂起（无可见字符）时，应判定 ready=false 并给出未就绪警告。
+        let (ansi_hang_info, ansi_hang_out, ansi_hang_ready) = manager
+            .open_session(OpenSessionOptions {
+                command: Some(
+                    "/bin/sh -c 'printf \"\\033[?9001h\\033[?1004h\\033]0;hang\\007\\033[?25h\"; sleep 5'"
+                        .to_owned(),
+                ),
+                ready_timeout: 0.4,
+                settle_ms: 100,
+                ..Default::default()
+            })
+            .await
+            .expect("打开纯 ANSI 挂起会话失败");
+        assert!(
+            !ansi_hang_ready,
+            "仅收到纯 ANSI 控制序列且无可见输出时不得误判为 ready=true"
+        );
+        assert!(
+            ansi_hang_out.trim().is_empty(),
+            "纯 ANSI 控制序列清洗后应为空，实际：{ansi_hang_out:?}"
+        );
+        assert!(
+            ansi_hang_info.startup_warning.is_some(),
+            "纯 ANSI 挂起会话应返回未就绪警告"
+        );
+        manager
+            .close_session(&ansi_hang_info.session_id)
+            .await
+            .expect("关闭纯 ANSI 挂起会话失败");
     }
 }

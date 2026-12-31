@@ -83,7 +83,7 @@ description: gulei-terminal-mcp 项目代码地图、架构不变量、故障速
     - `PtySession::start()` 必须通过全局 `PTY_SPAWN_LOCK` 串行化 `openpty` 与 `spawn_command`（规避 macOS 并发 `openpty` 内核竞态），且先经 `resolve_session_cwd()` 校验存在并规范化目录、`resolve_command_program()` 直接拼接 `effective_cwd.join(path)` 交由 OS 内核解析符号链接/`..`/尾斜杠，避免 `portable-pty` 静默回退 `$HOME` 或破坏相对可执行路径。
     - `PtySession::close()` 仅对空闲且已就绪的会话做优雅退出（POSIX `Ctrl-D` + 0.4s、PowerShell `exit\r` + 1.0s）；超时或未就绪会话必须先发信号清理进程组（含检查 `process_group_exists()` 强清忽略 `SIGTERM` 的同组后代）并回收子进程，再在带超时保护的 `spawn_blocking` 中丢弃 `master`/`writer`（避免 `portable-pty` 的 `UnixMasterWriter::drop` 注入 `\n\x04` 或阻塞 Tokio 工作线程）。
     - 禁用 PSReadLine 历史写入与预测必须延迟到首次 `session_run` 执行（不放在 `session_open`），避免误向 SSH 密码提示或 host key 确认发送命令。
-    - Windows 读取线程必须在解码入缓冲前通过 `conpty_startup_prefix()` 仅消费流开头完整 4 字节 `ESC[6n]` 并回复 `ESC[1;1R]`（应对 `portable-pty 0.9` 的 `PSEUDOCONSOLE_INHERIT_CURSOR`），不得将握手字节计入就绪态，失配/短读/写失败须原样回放，且不影响后续输出与 Unix 路径。
+    - Windows 读取线程必须在解码入缓冲前通过 `conpty_startup_prefix()` 仅消费流开头完整 4 字节 `ESC[6n]` 并回复 `ESC[1;1R]`（应对 `portable-pty 0.9` 的 `PSEUDOCONSOLE_INHERIT_CURSOR`），不得将握手字节计入就绪态，失配/短读/写失败须原样回放，且不影响后续输出与 Unix 路径；同时 `wait_ready()` 无 `wait_for` 模式必须等待清洗后出现首个非空白可见输出，避免 ConPTY 握手后发出的纯 ANSI 模式/标题初始化序列在慢机或静默挂起会话中提前误判就绪。
 8. **跨平台文件传输语义**：
     - `SystemCommandRunner::run()` 必须固定注入 `RSYNC_OLD_ARGS=1` 统一 macOS `openrsync` 与新版 GNU rsync 的远端路径引号语义，并在 Unix 下以独立进程组启动，超时强杀整个进程组。
     - `expand_tilde()` 必须剥离重复前导斜杠防止 `~//...` 逃逸主目录。

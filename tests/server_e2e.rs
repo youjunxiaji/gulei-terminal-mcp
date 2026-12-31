@@ -1286,5 +1286,54 @@ async fn test_mcp_server_windows_conpty_powershell_and_cmd_end_to_end() {
         Some(&json!(1))
     );
 
+    // 3. 验证 ConPTY 下静默挂起子进程不会被初始化 ANSI 控制序列误判为 ready=true。
+    let open_silent = client
+        .call_tool(
+            CallToolRequestParams::new("session_open").with_arguments(object!({
+                "command": "powershell.exe -NoLogo -NoProfile -Command \"Start-Sleep -Seconds 15\"",
+                "name": "win-conpty-silent-e2e",
+                "shell": "powershell",
+                "ready_timeout": 1.0,
+                "settle_ms": 150
+            })),
+        )
+        .await
+        .expect("Windows 静默挂起 session_open 调用失败");
+    assert_eq!(open_silent.is_error, Some(false));
+    let silent_sc = open_silent
+        .structured_content
+        .as_ref()
+        .expect("静默挂起 session_open 缺少 structured_content");
+    assert_eq!(silent_sc["alive"], json!(true));
+    assert_eq!(
+        silent_sc["ready"],
+        json!(false),
+        "ConPTY 纯 ANSI 初始化序列不应将静默挂起子进程误判为就绪"
+    );
+    assert!(
+        !silent_sc["warning"].is_null(),
+        "静默挂起会话应返回非空 warning"
+    );
+    let silent_sid = silent_sc["session_id"]
+        .as_str()
+        .expect("静默挂起 session_id 应为字符串")
+        .to_owned();
+    let close_silent = client
+        .call_tool(
+            CallToolRequestParams::new("session_close").with_arguments(object!({
+                "session_id": silent_sid
+            })),
+        )
+        .await
+        .expect("关闭静默挂起会话失败");
+    assert_eq!(close_silent.is_error, Some(false));
+    assert_eq!(
+        close_silent
+            .structured_content
+            .as_ref()
+            .and_then(|sc| sc.get("closed_count")),
+        Some(&json!(1))
+    );
+
     shutdown_memory_pair(client, server_handle).await;
 }
